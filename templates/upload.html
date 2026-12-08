@@ -29,9 +29,6 @@
   {% if args.public_path_as_str() != "" %}
   <button id="copy-url-button" class="small-button">Copy URL</button>
   {%- endif %}
-  {% if pasta.encrypt_client && pasta.attachments.is_some() %}
-  <button id="download-all-encrypted-button" class="small-button">Download all (Decrypted Zip)</button>
-  {%- endif %}
   {% if pasta.attachments.is_some() %}
   <select style="margin-left: 1rem" id="view-selector" class="small-button">
     <option value="gallery">Gallery</option>
@@ -51,30 +48,7 @@
 <span style="margin-left: auto; margin-right: auto; display: flex;
 justify-content: center; align-items: center;">
   <div id="decryption">
-    {% if pasta.encrypt_client %}
-    <label for="password-field" style="margin-bottom: 0.5em;">
-      Please enter your key to decrypt this upload. <sup> <a href="{{ args.public_path_as_str() }}/guide#encryption">?</a></sup>
-    </label>
-    <input class="small-button" placeholder="Key" style="margin-right: 0.5rem" type="password" id="password-field"
-      autocomplete="off" />
-    {% if pasta.content != "" %}
-    <button class="small-button" id="decrypt-button" style="margin-right:
-    0.5rem">
-      <b>
-        Decrypt text
-      </b>
-    </button>
-    {%- endif %}
-    {%- endif %}
-    {% if pasta.file.is_some() && !pasta.file_embeddable() %}
-    <button class="small-button" id="download-button" style="margin-right:
-  0.5rem">
-      <b>
-        Download {{pasta.file.as_ref().unwrap().display_name()}}
-        [{{pasta.file.as_ref().unwrap().size}}]
-      </b>
-    </button>
-    {%- endif %}
+    <p id="decrypt-status" style="margin: 0;">Decrypting…</p>
   </div>
 </span>
 {%- endif %}
@@ -322,98 +296,31 @@ pasta.file_embeddable() && !pasta.encrypt_client && !pasta.attachments.is_some()
   }
 
   // {% if pasta.encrypt_client %}
-
-  const decryptDiv = document.getElementById('decryption');
-  const decryptButton = document.getElementById('decrypt-button');
-  const passwordField = document.getElementById("password-field");
-  const downloadButton = document.getElementById('download-button');
-
-  // {% if pasta.file.is_some() %}
-  // Set up event listener for download link click
-  downloadButton.addEventListener('click', async (event) => {
-    event.preventDefault(); // prevent default click behavior
-
-    if (passwordField.value.trim() == "") {
-      passwordField.focus();
-      return false;
+  // The key is in the URL fragment, which the browser never sends to the server.
+  (async function () {
+    const status = document.getElementById("decrypt-status");
+    const key = MicrobinLink.keyFromFragment(location.hash);
+    if (!key) {
+      status.textContent =
+        'This link is missing its key. Everything after the "#" is required to decrypt it.';
+      return;
     }
-
-    // Fetch encrypted file from server
-    const formData = new FormData();
-
-    // {% if pasta.encrypted_key.is_some() %}
-    let key = decryptWithPassword(passwordField.value.trim(), "{{ pasta.encrypted_key.as_ref().unwrap() }}");
-    // {%- endif %}
-    formData.append('password', key);
-
-    const response = await fetch('{{ args.public_path_as_str() }}/secure_file/{{ pasta.id_as_animals() }}', {
-      method: 'POST',
-      body: formData,
-    })
-
-    // {% if pasta.file.is_some() %}
-    const encryptedFile = await response.text();
-
-    // Decrypt file contents
-    const decryptedContents = decryptFileWithPassword(passwordField.value.trim(), encryptedFile);
-    if (!decryptedContents) {
-      throw new Error('Failed to decrypt file');
+    if (!content) {
+      status.textContent = "";
+      return;
     }
-
-    // Create blob from decrypted file contents
-    const decryptedBlob = new Blob([decryptedContents], { type: 'application/octet-stream' });
-
-    // Create data URI for decrypted file
-    // const dataUri = `data:application/octet-stream;${encodeURIComponent(decryptedContents)}`;
-
-    // Create temporary anchor element
-    const tempAnchorEl = document.createElement('a');
-    // tempAnchorEl.href = dataUri;
-    tempAnchorEl.href = URL.createObjectURL(decryptedBlob);
-    tempAnchorEl.download = '{{pasta.file.as_ref().unwrap().display_name()}}';
-
-    // Programmatically click anchor element to trigger download
-    tempAnchorEl.click();
-
-    // {%- endif %}
-  });
-  // {% endif  %}
-
-  decryptButton.addEventListener("click", () => {
-    password = passwordField.value;
-
-    content = contentDecrypted = escapeHtml(decryptWithPassword(password, content));
-    if (contentDecrypted) {
-      contentElement.innerHTML = contentDecrypted;
+    try {
+      const text = await MicrobinLink.openText(content, key);
+      content = text;
+      status.textContent = "";
+      contentElement.innerHTML = wrapStringInCodeLines(escapeHtml(text));
       // {% if pasta.extension == "auto" %}
       hljs.highlightAll();
-      // {% endif  %}
-      contentElement.innerHTML = wrapStringInCodeLines(contentElement.innerHTML);
-      // decryptDiv.style.display = 'none';
+      // {% endif %}
+    } catch (e) {
+      status.textContent = "Wrong key for this paste, or the paste was modified.";
     }
-  });
-
-  function decryptWithPassword(password, encryptedHex) {
-    const passwordBytes = aesjs.utils.utf8.toBytes(password.padStart(32, "#"));
-    const encryptedBytes = aesjs.utils.hex.toBytes(encryptedHex);
-    const aesCtr = new aesjs.ModeOfOperation.ctr(passwordBytes);
-    const decryptedBytes = aesCtr.decrypt(encryptedBytes);
-    const res = aesjs.utils.utf8.fromBytes(decryptedBytes);
-
-    if (res.endsWith("!0K")) {
-      return res.substring(0, res.length - "!0K".length);
-    } else {
-      return null;
-    }
-  }
-
-  function decryptFileWithPassword(password, encryptedHex) {
-    const passwordBytes = aesjs.utils.utf8.toBytes(password.padStart(32, "#"));
-    const encryptedBytes = aesjs.utils.hex.toBytes(encryptedHex);
-    const aesCtr = new aesjs.ModeOfOperation.ctr(passwordBytes);
-    const decryptedBytes = aesCtr.decrypt(encryptedBytes);
-    return decryptedBytes;
-  }
+  })();
 // {% endif %}
 
 // {% if pasta.attachments.is_some() %}
@@ -453,45 +360,7 @@ pasta.file_embeddable() && !pasta.encrypt_client && !pasta.attachments.is_some()
 // {% endif %}
 
 // {% if pasta.encrypt_client && pasta.attachments.is_some() %}
-  const downloadAllEncryptedBtn = document.getElementById('download-all-encrypted-button');
-  if (downloadAllEncryptedBtn) {
-    downloadAllEncryptedBtn.addEventListener('click', async (event) => {
-      event.preventDefault();
-      if (passwordField.value.trim() == "") { passwordField.focus(); return false; }
-      downloadAllEncryptedBtn.textContent = "Processing...";
-      downloadAllEncryptedBtn.disabled = true;
-      try {
-        const zip = new JSZip();
-        const links = Array.from(document.querySelectorAll('.download-link'));
-        const uniqueLinks = new Map();
-        links.forEach(link => {
-          const filename = link.getAttribute('data-filename');
-          if (!uniqueLinks.has(filename)) uniqueLinks.set(filename, link.href);
-        });
-        const promises = [];
-        for (const [filename, url] of uniqueLinks) {
-          promises.push(fetch(url)
-            .then(r => r.arrayBuffer())
-            .then(buf => {
-              const hex = Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, "0")).join("");
-              const dec = decryptFileWithPassword(passwordField.value.trim(), hex);
-              if (dec) zip.file(filename, dec);
-            }));
-        }
-        await Promise.all(promises);
-        const content = await zip.generateAsync({type:"blob"});
-        const a = document.createElement('a');
-        a.href = URL.createObjectURL(content);
-        a.download = "{{pasta.id_as_animals()}}.zip";
-        a.click();
-      } catch (e) {
-        alert("Failed to generate zip. See console.");
-        console.error(e);
-      }
-      downloadAllEncryptedBtn.textContent = "Download all (Decrypted Zip)";
-      downloadAllEncryptedBtn.disabled = false;
-    });
-  }
+// attachments on client-side pastes are not supported yet
 // {% endif %}
 </script>
 

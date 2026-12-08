@@ -176,6 +176,12 @@ fn pack(id: &str, payload: &[u8]) -> Result<Vec<u8>, CryptoError> {
 fn unpack<'a>(id: &str, plaintext: &'a [u8]) -> Result<&'a [u8], CryptoError> {
     let id_len = *plaintext.first().ok_or(CryptoError::Malformed)? as usize;
     let rest = &plaintext[1..];
+    // A zero-length id means "unbound": the writer was a browser that did not know the paste id
+    // yet. The key lives in the URL fragment and is unique per paste, so a blob served at another
+    // paste's URL fails at the AEAD tag instead.
+    if id_len == 0 {
+        return Ok(rest);
+    }
     if rest.len() < id_len || &rest[..id_len] != id.as_bytes() {
         // Correct key, wrong paste: this is a replay, not a typo.
         return Err(CryptoError::AuthFailed);
@@ -723,10 +729,10 @@ mod tests {
     }
 
 
-    /// Written by the browser side (node's `aes-256-gcm`, same parameters as `crypto.subtle`):
-    /// KDF_DEK, CIPHER_AES_256_GCM, 12-byte nonce, plaintext = pack("crab", "...webcrypto").
-    /// A failure here means the two implementations have drifted apart.
-    const WEBCRYPTO_BLOB: &str = "4d42583300020000000000000000000000000000000000000000000074a17a417bdd7c6c2bdc4c4c45ed7fbba314925c835cd03a788cace38512c204cac9fe0baa19d32a0cd0cbcaec5c180359444f8584";
+    /// Produced by `templates/assets/linkkey.js` running under node's WebCrypto: KDF_DEK,
+    /// CIPHER_AES_256_GCM, 12-byte nonce, unbound plaintext (id length 0). A failure here means
+    /// the page and the server have drifted apart.
+    const WEBCRYPTO_BLOB: &str = "4d4258330002000000000000000000000000000000000000000000008bb4ba6ade8bf37dffbd85db3153bee165263ed666f9f86172ea6ae0ac42df981cfc4cad404f38f448d885f036eeec4d87";
     const WEBCRYPTO_KEY: &str = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
 
     fn unhex(s: &str) -> Vec<u8> {
@@ -746,8 +752,15 @@ mod tests {
             open_with_dek(&blob, &key, "crab").unwrap(),
             b"written by webcrypto"
         );
-        // the id is bound inside the plaintext, not just in the KDF
-        assert_eq!(open_with_dek(&blob, &key, "otter").unwrap_err(), CryptoError::AuthFailed);
+        // unbound: the paste slug is irrelevant, the key is the capability
+        assert_eq!(
+            open_with_dek(&blob, &key, "whatever-the-slug-is").unwrap(),
+            b"written by webcrypto"
+        );
+        // but a different key still fails
+        let mut other = key;
+        other[0] ^= 0xff;
+        assert!(open_with_dek(&blob, &other, "crab").is_err());
     }
 
     #[test]

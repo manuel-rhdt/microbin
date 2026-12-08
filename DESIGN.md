@@ -53,27 +53,26 @@ Fixes that came with it, because the old code could not be ported faithfully:
 * `post_edit` now finds the paste with `iter().position()` instead of mutating through
   `pastas[i]` while `pastas.iter()` is live.
 
-## 3. Browser side (libsodium.js)
+## 3. Browser side — link key, WebCrypto only
 
-Same wire format, so nothing security-relevant is re-implemented:
+`secret` pastes carry the key in the URL fragment (`#k=<base64url(32 bytes)>`), which the browser
+never sends to the server. `templates/assets/linkkey.js` (~120 lines, no dependencies, no wasm)
+does the sealing with `crypto.subtle`:
 
-```js
-const key = sodium.crypto_pwhash(32, password, salt, 2, 64 * 1024 * 1024,
-                                 sodium.crypto_pwhash_ALG_ARGON2ID13);
-const ct  = sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(null, blob, null, nonce, key);
-```
+* container `MBX3`, `kdf = 0` (key supplied out of band), `cipher = 2` (AES-256-GCM), 12-byte
+  random nonce, header cost fields zeroed;
+* plaintext `[0x00][payload]` — an id length of 0 means *unbound*. The browser cannot know the
+  paste id before upload (`create.rs` assigns it), and it does not need to: the key is unique per
+  paste, so a blob served at another paste's URL fails at the tag. Server-side pastes keep the id
+  bound, which is what protects a *shared password* across pastes.
+* create (`index.html`): seal, post, then `<redirect>#k=…`
+* read (`upload.html`): parse the fragment, decrypt on load; a link without a fragment says so
+  instead of showing a password box.
 
-`check_libsodium.py` proves a Rust-produced blob opens with exactly those calls. The private path derives its wrapping key with HKDF-SHA256 (~2 us) rather than Argon2id: the
-deployment stance is a single trusted operator with strong passphrases, so memory-hardness buys
-nothing here and 26 ms per open does not fit. The header records which KDF wrote a blob
-(`1` = Argon2id, `2` = HKDF), so both open, and `wrap_field_kdf` can switch per paste without a
-migration. The read-only verifier stays Argon2id — it is a stored hash, the one value that must
-resist offline guessing no matter what.
-
-Replace `padStart(32,"#")` (which makes `"abc"` and `"abc#####"` the same key and throws for any
-password over 32 UTF-8 bytes) and drop the `"!0K"` tag, which is 3 bytes of known plaintext at a
-fixed offset. Add CSP, SRI on the bundle and `Cache-Control: no-store`; without them the E2E
-promise is one compromised response away from being void.
+Consequences worth knowing: `aes-js` and `assets/aes.js` are gone; `auth_upload.html` lost its
+client-side branch (secret pastes never hit `/auth`); and attachments on `secret` pastes are
+refused until they are sealed with the same key, because storing them in the clear would be worse
+than the missing feature.
 
 ## 4. What this does not fix
 

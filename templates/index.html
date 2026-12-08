@@ -301,6 +301,7 @@
     const hiddenEncryptedRandomKeyField = document.getElementById("encrypted_random_key");
     const hiddenPlainKeyField = document.getElementById("plain_key");
     const hiddenEncryptedClientSide = document.getElementById("encrypt_client");
+    let linkKey = null; // set when the user picked "secret"; ends up in the URL fragment
 
     const te = new TextEncoder();
 
@@ -312,26 +313,30 @@
         // {%- endif %}
 
         // {% if args.encryption_client_side || args.encryption_server_side || args.enable_readonly %}
-        if (passwordField.value.trim() != "") {
-            if (privacyDropdown.value == "secret") {
-                submitButton.disabled = true;
-                submitButton.value = 'Encrypting...';
-                // Yield to UI to allow text update
-                await new Promise(r => setTimeout(r, 10));
+        // {% if args.encryption_client_side %}
+        // Link-key paste: sealed here, key goes into the URL fragment, server sees ciphertext.
+        if (privacyDropdown.value === "secret") {
+            if (hiddenFileButton && hiddenFileButton.files.length > 0) {
+                submitButton.disabled = false;
+                submitButton.value = 'Save';
+                alert('Attachments are not supported on secret uploads yet.');
+                return false;
+            }
+            submitButton.disabled = true;
+            submitButton.value = 'Encrypting...';
+            await new Promise(r => setTimeout(r, 10));
 
-                let randomKey = Array.from(Array(16), () => Math.floor(Math.random() * 36).toString(36)).join('');
-                hiddenRandomKeyField.value = randomKey;
-                hiddenEncryptedRandomKeyField.value = encryptWithPassword(passwordField.value, randomKey);
-                if (contentInput.value.trim() != "") {
-                    content.value = encryptWithPassword(passwordField.value.trim(), contentInput.value);
-                } else {
-                    content.value = contentInput.value;
-                }
-                hiddenPlainKeyField.name = "";
-                // {% if !args.no_file_upload %}
-                await encryptFile();
-                // {%- endif %}
-            } else {
+            linkKey = MicrobinLink.newKey();
+            hiddenPlainKeyField.name = "";
+            hiddenRandomKeyField.name = "";
+            hiddenEncryptedRandomKeyField.name = "";
+            content.value = contentInput.value.trim() !== ""
+                ? await MicrobinLink.sealText(contentInput.value, linkKey)
+                : contentInput.value;
+        } else
+        // {%- endif %}
+        if (passwordField.value.trim() != "") {
+            {
                 hiddenPlainKeyField.value = passwordField.value;
                 hiddenEncryptedClientSide.name = "";
                 hiddenEncryptedRandomKeyField.name = "";
@@ -385,7 +390,10 @@
 
         xhr.onload = function () { // Use onload instead of onreadystatechange for cleaner status check
              if (xhr.status === 200 || xhr.status === 302) {
-                window.location.href = xhr.responseURL;
+                // the key travels in the fragment, which the browser never sends to the server
+                window.location.href = linkKey
+                    ? xhr.responseURL + "#k=" + MicrobinLink.b64urlEncode(linkKey)
+                    : xhr.responseURL;
             } else {
                 submitButton.value = 'Failed';
                 submitButton.disabled = false;
@@ -401,21 +409,6 @@
         }, 1000);
     };
 
-    function encryptWithPassword(password, plaintext) {
-        const passwordBytes = aesjs.utils.utf8.toBytes(password.padStart(32, "#"));
-        const plaintextBytes = aesjs.utils.utf8.toBytes(plaintext + "!0K");
-        const aesCtr = new aesjs.ModeOfOperation.ctr(passwordBytes);
-        const encryptedBytes = aesCtr.encrypt(plaintextBytes);
-        return aesjs.utils.hex.fromBytes(encryptedBytes);
-    }
-
-    // {% if !args.no_file_upload %}
-    function encryptFileWithPassword(password, bytes) {
-        const passwordBytes = aesjs.utils.utf8.toBytes(password.padStart(32, "#"));
-        const aesCtr = new aesjs.ModeOfOperation.ctr(passwordBytes);
-        const encryptedBytes = aesCtr.encrypt(bytes);
-        return aesjs.utils.hex.fromBytes(encryptedBytes);
-    }
 
     function fileOversized() {
         if (hiddenFileButton.files.length > 0) {
@@ -439,76 +432,6 @@
             }
         }
         return false;
-    }
-
-    function encryptFile() {
-        return new Promise((resolve, reject) => {
-            if (hiddenFileButton.files.length > 0) {
-                // If multiple files and encrypting, zip them first
-                if (hiddenFileButton.files.length > 1) {
-                     const zip = new JSZip();
-                     const promises = [];
-
-                     for (let i = 0; i < hiddenFileButton.files.length; i++) {
-                        const file = hiddenFileButton.files[i];
-                        const promise = new Promise((fileResolve, fileReject) => {
-                            const reader = new FileReader();
-                            reader.onload = function(event) {
-                                zip.file(file.name, event.target.result);
-                                fileResolve();
-                            };
-                            reader.readAsArrayBuffer(file);
-                        });
-                        promises.push(promise);
-                     }
-
-                     Promise.all(promises).then(() => {
-                        zip.generateAsync({type:"blob"}).then((content) => {
-                            content.arrayBuffer().then((buffer) => {
-                                const encryptedContents = encryptFileWithPassword(passwordField.value.trim(), new Uint8Array(buffer));
-                                const encryptedFile = new File([encryptedContents], "archive.zip.enc", { type: "application/octet-stream" });
-                                
-                                let container = new DataTransfer();
-                                container.items.add(encryptedFile);
-                                hiddenFileButton.files = container.files;
-                                resolve();
-                            });
-                        });
-                     });
-
-                } else {
-                    // Single file logic
-                    let container = new DataTransfer();
-                    let promises = [];
-
-                    for (let i = 0; i < hiddenFileButton.files.length; i++) {
-                        const file = hiddenFileButton.files[i];
-                        const promise = new Promise((fileResolve, fileReject) => {
-                            const reader = new FileReader();
-                            reader.onload = function (event) {
-                                const encryptedContents = encryptFileWithPassword(passwordField.value.trim(), new Uint8Array(event.target.result));
-                                // Replace selected file with its encrypted version
-                                const encryptedFile = new File([encryptedContents], file.name + ".enc", { type: file.type });
-                                fileResolve(encryptedFile);
-                            };
-                            reader.readAsArrayBuffer(file);
-                        });
-                        promises.push(promise);
-                    }
-
-                    Promise.all(promises).then((encryptedFiles) => {
-                        for (const encryptedFile of encryptedFiles) {
-                                container.items.add(encryptedFile);
-                        }
-                        hiddenFileButton.files = container.files;
-                        resolve();
-                    });
-                }
-
-            } else {
-                resolve();
-            }
-        });
     }
 
     async function zipFiles() {
@@ -619,7 +542,6 @@
 
         fileOversized();
     });
-    // {%- endif %}
 
 </script>
 
