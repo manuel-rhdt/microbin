@@ -24,6 +24,7 @@ pub mod pasta;
 pub mod util {
     pub mod animalnumbers;
     pub mod auth;
+    pub mod crypto;
     pub mod db;
     pub mod db_json;
     #[cfg(feature = "default")]
