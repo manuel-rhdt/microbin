@@ -71,9 +71,8 @@ const key = sodium.crypto_pwhash(32, password, salt, 2, 64 * 1024 * 1024,
 const ct  = sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(null, blob, null, nonce, key);
 ```
 
-`check_libsodium.py` proves a Rust-produced blob opens with exactly those calls. Argon2id default
-is 64 MiB / t=2 (libsodium's INTERACTIVE preset): 26–126 ms measured natively, so a few hundred
-milliseconds in wasm.
+`check_libsodium.py` proves a Rust-produced blob opens with exactly those calls. Argon2id default is 19 MiB / t=2 (OWASP's floor): 26 ms measured natively, and the stance is
+that users pick strong passphrases, so the KDF is a floor rather than the main defence.
 
 Replace `padStart(32,"#")` (which makes `"abc"` and `"abc#####"` the same key and throws for any
 password over 32 UTF-8 bytes) and drop the `"!0K"` tag, which is 3 bytes of known plaintext at a

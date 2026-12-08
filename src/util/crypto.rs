@@ -68,10 +68,11 @@ impl std::fmt::Display for CryptoError {
 
 impl std::error::Error for CryptoError {}
 
-/// Argon2id cost. Default matches libsodium's `crypto_pwhash` INTERACTIVE preset (64 MiB, 2
-/// passes), which is what libsodium.js will use in the browser: measured 26 ms (19 MiB/t=2) to
-/// 126 ms (64 MiB/t=3) on a 4-vCPU x86 box, so this stays well under the cost of a page load.
-/// `Params::new(128 * 1024, 3, 1)` is the opt-in "paranoid" setting.
+/// Argon2id cost. MicroBin's stance is that users choose strong passphrases, so the KDF is a
+/// floor rather than the main defence: 19 MiB / t=2 is OWASP's cheapest recommendation and
+/// measured 26 ms here, paid once per password-gated open. Lower would make a leaked database
+/// crackable at wordlist speed if a user ever breaks the stance; higher buys nothing against a
+/// real passphrase. Parameters are recorded per blob, so this can change without breaking data.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Params {
     pub m_kib: u32,
@@ -82,7 +83,7 @@ pub struct Params {
 impl Default for Params {
     fn default() -> Self {
         Params {
-            m_kib: 64 * 1024,
+            m_kib: 19 * 1024,
             t: 2,
             p: 1,
         }
@@ -390,9 +391,17 @@ pub fn seal_body(plain: &str, dek: &[u8; DEK_LEN], id: &str) -> Result<String, C
 
 /// `encrypted_key` for a private paste: the DEK wrapped under the user's password.
 pub fn wrap_field(dek: &[u8; DEK_LEN], password: &str) -> Result<String, CryptoError> {
+    wrap_field_with(dek, password, Params::default())
+}
+
+pub fn wrap_field_with(
+    dek: &[u8; DEK_LEN],
+    password: &str,
+    params: Params,
+) -> Result<String, CryptoError> {
     Ok(format!(
         "{WRAP_PREFIX}{}",
-        to_b64(&wrap_dek(dek, password, Params::default())?)
+        to_b64(&wrap_dek(dek, password, params)?)
     ))
 }
 
@@ -599,7 +608,7 @@ mod tests {
     fn body_and_wrap_roundtrip() {
         let dek = new_dek().unwrap();
         let body = seal_body("db_password=hunter2", &dek, "crab").unwrap();
-        let wrap = wrap_field(&dek, "pw").unwrap();
+        let wrap = wrap_field_with(&dek, "pw", TEST).unwrap();
         assert!(body.starts_with(BODY_PREFIX) && wrap.starts_with(WRAP_PREFIX));
 
         assert_eq!(
@@ -645,7 +654,7 @@ mod tests {
     fn edit_reseals_with_the_same_dek() {
         let dek = new_dek().unwrap();
         let body = seal_body("first", &dek, "crab").unwrap();
-        let wrap = wrap_field(&dek, "pw").unwrap();
+        let wrap = wrap_field_with(&dek, "pw", TEST).unwrap();
         let edited = reseal_body(&body, Some(&wrap), "pw", "crab", "second").unwrap();
         assert_eq!(open_body(&edited, Some(&wrap), "pw", "crab").unwrap(), "second");
     }
