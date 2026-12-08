@@ -361,7 +361,129 @@ pub fn open_bytes(blob: &[u8], dek: &[u8; DEK_LEN]) -> Result<Vec<u8>, CryptoErr
     Ok(out)
 }
 
-// --------------------------------------------------------------------------------- tests
+// --------------------------------------------------------------- storage layer
+
+/// Markers that keep one string field honest about what it holds. They live in the
+/// existing `content` / `encrypted_key` columns, so no schema migration is needed, and a
+/// v1 row (no marker) still goes through the old code path.
+pub const BODY_PREFIX: &str = "v2:";
+pub const WRAP_PREFIX: &str = "v2k:";
+pub const VERIFIER_PREFIX: &str = "v2p:";
+
+use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+
+fn to_b64(bytes: &[u8]) -> String {
+    B64.encode(bytes)
+}
+
+fn from_b64(text: &str) -> Result<Vec<u8>, CryptoError> {
+    B64.decode(text).map_err(|_| CryptoError::Malformed)
+}
+
+/// `content` for a password-protected paste: DEK-sealed, `v2:`-marked.
+pub fn seal_body(plain: &str, dek: &[u8; DEK_LEN], id: &str) -> Result<String, CryptoError> {
+    Ok(format!(
+        "{BODY_PREFIX}{}",
+        to_b64(&seal_with_dek(plain.as_bytes(), dek, id)?)
+    ))
+}
+
+/// `encrypted_key` for a private paste: the DEK wrapped under the user's password.
+pub fn wrap_field(dek: &[u8; DEK_LEN], password: &str) -> Result<String, CryptoError> {
+    Ok(format!(
+        "{WRAP_PREFIX}{}",
+        to_b64(&wrap_dek(dek, password, Params::default())?)
+    ))
+}
+
+pub fn unwrap_field(field: &str, password: &str) -> Result<[u8; DEK_LEN], CryptoError> {
+    let raw = field.strip_prefix(WRAP_PREFIX).ok_or(CryptoError::Malformed)?;
+    unwrap_dek(&from_b64(raw)?, password)
+}
+
+/// `encrypted_key` for a read-only paste: access control only, never a key.
+pub fn verifier_field(password: &str) -> Result<String, CryptoError> {
+    Ok(format!("{VERIFIER_PREFIX}{}", password_hash_new(password)?))
+}
+
+/// Open a paste body, regardless of which scheme wrote it.
+pub fn open_body(
+    content: &str,
+    wrapped: Option<&str>,
+    password: &str,
+    id: &str,
+) -> Result<String, CryptoError> {
+    if let Some(raw) = content.strip_prefix(BODY_PREFIX) {
+        let dek = unwrap_field(wrapped.ok_or(CryptoError::Malformed)?, password)?;
+        let plain = open_with_dek(&from_b64(raw)?, &dek, id)?;
+        return String::from_utf8(plain).map_err(|_| CryptoError::Malformed);
+    }
+    // v1: the password was used as the AES key directly.
+    crate::util::misc::decrypt(content, password).map_err(|_| CryptoError::AuthFailed)
+}
+
+/// True when `password` is the one that protects this paste.
+///
+/// v2 verifiers are Argon2id PHC strings, v2 bodies are only opened by the right DEK, and the
+/// legacy branch keeps its old (weaker) semantics so unmigrated rows stay reachable.
+pub fn password_ok(
+    content: &str,
+    wrapped: Option<&str>,
+    password: &str,
+    id: &str,
+) -> bool {
+    if let Some(w) = wrapped {
+        if let Some(phc) = w.strip_prefix(VERIFIER_PREFIX) {
+            return password_hash_check(phc, password).unwrap_or(false);
+        }
+    }
+    if content.starts_with(BODY_PREFIX) {
+        return open_body(content, wrapped, password, id).is_ok();
+    }
+    if let Some(w) = wrapped {
+        if w.starts_with(WRAP_PREFIX) {
+            return unwrap_field(w, password).is_ok();
+        }
+        // v1 read-only: encrypted_key was the *numeric* id, encrypted under the password.
+        if let Some(numeric) = legacy_numeric_id(id) {
+            if crate::util::misc::decrypt(w, password)
+                .map(|plain| plain == numeric)
+                .unwrap_or(false)
+            {
+                return true;
+            }
+        }
+    }
+    // v1 private, and v1 client-side bodies: the body itself is the check.
+    crate::util::misc::decrypt(content, password).is_ok()
+}
+
+/// The decimal id a v1 row was sealed against, recovered from the public slug.
+fn legacy_numeric_id(slug: &str) -> Option<String> {
+    let id = if crate::args::ARGS.hash_ids {
+        crate::util::hashids::to_u64(slug).ok()?
+    } else {
+        crate::util::animalnumbers::to_u64(slug).ok()?
+    };
+    Some(id.to_string())
+}
+
+/// Re-seal an edited body with the DEK the paste already has.
+pub fn reseal_body(
+    content: &str,
+    wrapped: Option<&str>,
+    password: &str,
+    id: &str,
+    new_plain: &str,
+) -> Result<String, CryptoError> {
+    if content.starts_with(BODY_PREFIX) {
+        let dek = unwrap_field(wrapped.ok_or(CryptoError::Malformed)?, password)?;
+        return seal_body(new_plain, &dek, id);
+    }
+    // v1 rows: stay on the old scheme, the next successful read migrates them.
+    Ok(crate::util::misc::encrypt(new_plain, password))
+}
+
 
 #[cfg(test)]
 mod tests {
@@ -469,5 +591,62 @@ mod tests {
         let blob = seal_bytes(&payload, &dek, &[1u8; 16]).unwrap();
         let cut = blob.len() - (CHUNK_SIZE + 10 + TAG_LEN + 4);
         assert!(open_bytes(&blob[..cut], &dek).is_err());
+    }
+
+    // ------------------------------------------------------------- storage layer
+
+    #[test]
+    fn body_and_wrap_roundtrip() {
+        let dek = new_dek().unwrap();
+        let body = seal_body("db_password=hunter2", &dek, "crab").unwrap();
+        let wrap = wrap_field(&dek, "pw").unwrap();
+        assert!(body.starts_with(BODY_PREFIX) && wrap.starts_with(WRAP_PREFIX));
+
+        assert_eq!(
+            open_body(&body, Some(&wrap), "pw", "crab").unwrap(),
+            "db_password=hunter2"
+        );
+        assert_eq!(
+            open_body(&body, Some(&wrap), "wrong", "crab"),
+            Err(CryptoError::AuthFailed)
+        );
+        assert_eq!(
+            open_body(&body, Some(&wrap), "pw", "otter"),
+            Err(CryptoError::AuthFailed)
+        );
+        assert!(password_ok(&body, Some(&wrap), "pw", "crab"));
+        assert!(!password_ok(&body, Some(&wrap), "wrong", "crab"));
+    }
+
+    #[test]
+    fn readonly_verifier_is_not_a_key() {
+        let field = verifier_field("pw").unwrap();
+        assert!(field.starts_with(VERIFIER_PREFIX));
+        assert!(password_ok("plain body", Some(&field), "pw", "crab"));
+        assert!(!password_ok("plain body", Some(&field), "wrong", "crab"));
+        // a verifier must not be usable as a wrapped DEK
+        assert_eq!(unwrap_field(&field, "pw"), Err(CryptoError::Malformed));
+    }
+
+    #[test]
+    fn v1_rows_still_open() {
+        // exactly what a pre-migration row contains: magic_crypt base64, password as the key
+        let legacy_body = crate::util::misc::encrypt("old paste", "pw");
+        let legacy_key = crate::util::misc::encrypt("41234", "pw");
+        assert_eq!(
+            open_body(&legacy_body, Some(&legacy_key), "pw", "41234").unwrap(),
+            "old paste"
+        );
+        assert!(password_ok(&legacy_body, Some(&legacy_key), "pw", "41234"));
+        assert!(!password_ok(&legacy_body, Some(&legacy_key), "wrong", "41234"));
+    }
+
+    #[test]
+    fn edit_reseals_with_the_same_dek() {
+        let dek = new_dek().unwrap();
+        let body = seal_body("first", &dek, "crab").unwrap();
+        let wrap = wrap_field(&dek, "pw").unwrap();
+        let edited = reseal_body(&body, Some(&wrap), "pw", "crab", "second").unwrap();
+        assert_eq!(open_body(&edited, Some(&wrap), "pw", "crab").unwrap(), "second");
     }
 }

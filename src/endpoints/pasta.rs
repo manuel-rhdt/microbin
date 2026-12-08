@@ -3,6 +3,7 @@ use crate::endpoints::errors::ErrorTemplate;
 use crate::pasta::Pasta;
 use crate::util::animalnumbers::to_u64;
 use crate::util::auth;
+use crate::util::crypto;
 use crate::util::db::update;
 use crate::util::hashids::to_u64 as hashid_to_u64;
 use crate::util::misc::remove_expired;
@@ -10,7 +11,6 @@ use crate::AppState;
 use actix_multipart::Multipart;
 use actix_web::{get, post, web, Error, HttpRequest, HttpResponse};
 use askama::Template;
-use magic_crypt::{new_magic_crypt, MagicCryptTrait};
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -72,18 +72,18 @@ fn pastaresponse(
 
         // decrypt content temporarily
         if password != *"" && !original_content.is_empty() {
-            let res = decrypt(&original_content, &password);
-            if let Ok(..) = res {
-                pastas[index]
-                    .content
-                    .replace_range(.., res.unwrap().as_str());
-            } else {
-                return HttpResponse::Found()
-                    .append_header((
-                        "Location",
-                        format!("{}/auth/{}/incorrect", ARGS.public_path_as_str(), pastas[index].id_as_animals()),
-                    ))
-                    .finish();
+            let id_str = pastas[index].id_as_animals();
+            let wrapped = pastas[index].encrypted_key.clone();
+            match crypto::open_body(&original_content, wrapped.as_deref(), &password, &id_str) {
+                Ok(plain) => pastas[index].content.replace_range(.., &plain),
+                Err(_) => {
+                    return HttpResponse::Found()
+                        .append_header((
+                            "Location",
+                            format!("{}/auth/{}/incorrect", ARGS.public_path_as_str(), id_str),
+                        ))
+                        .finish()
+                }
             }
         }
 
@@ -396,18 +396,18 @@ pub async fn postrawpasta(
 
         // decrypt content temporarily
         if password != *"" {
-            let res = decrypt(&original_content, &password);
-            if res.is_ok() {
-                pastas[index]
-                    .content
-                    .replace_range(.., res.unwrap().as_str());
-            } else {
-                return Ok(HttpResponse::Found()
-                    .append_header((
-                        "Location",
-                        format!("{}/auth/{}/incorrect", ARGS.public_path_as_str(), pastas[index].id_as_animals()),
-                    ))
-                    .finish());
+            let id_str = pastas[index].id_as_animals();
+            let wrapped = pastas[index].encrypted_key.clone();
+            match crypto::open_body(&original_content, wrapped.as_deref(), &password, &id_str) {
+                Ok(plain) => pastas[index].content.replace_range(.., &plain),
+                Err(_) => {
+                    return Ok(HttpResponse::Found()
+                        .append_header((
+                            "Location",
+                            format!("{}/auth/{}/incorrect", ARGS.public_path_as_str(), id_str),
+                        ))
+                        .finish())
+                }
             }
         }
 
@@ -444,8 +444,3 @@ pub async fn postrawpasta(
         .body(String::from("Upload not found! :-(")))
 }
 
-fn decrypt(text_str: &str, key_str: &str) -> Result<String, magic_crypt::MagicCryptError> {
-    let mc = new_magic_crypt!(key_str, 256);
-
-    mc.decrypt_base64_to_string(text_str)
-}

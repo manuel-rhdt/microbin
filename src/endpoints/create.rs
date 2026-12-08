@@ -3,10 +3,11 @@ use crate::util::animalnumbers::to_animal_names;
 use crate::util::db::insert;
 use crate::util::hashids::to_hashids;
 use crate::util::misc::{encrypt, encrypt_file, is_valid_url};
+use crate::util::crypto;
 use crate::args::{Args, ARGS};
 use crate::AppState;
 use actix_multipart::Multipart;
-use actix_web::error::ErrorBadRequest;
+use actix_web::error::{ErrorBadRequest, ErrorInternalServerError};
 use actix_web::cookie::Cookie;
 use actix_web::{get, web, Error, HttpResponse, Responder};
 use askama::Template;
@@ -332,16 +333,37 @@ pub async fn create(
     }
 
     let id = new_pasta.id;
+    let crypto_id = new_pasta.id_as_animals();
 
+    // Read-only pastes keep their body in the clear; the password only guards edits, so it is
+    // stored as a verifier and never used as a key.
     if plain_key != *"" && new_pasta.readonly {
-        new_pasta.encrypted_key = Some(encrypt(id.to_string().as_str(), &plain_key));
+        new_pasta.encrypted_key = Some(crypto::verifier_field(&plain_key).map_err(|e| {
+            log::error!("{}", e);
+            ErrorInternalServerError("Failed to set upload password")
+        })?);
     }
 
     if new_pasta.encrypt_server && !new_pasta.readonly && new_pasta.content != *"" {
         if new_pasta.encrypt_client {
+            // The browser already sealed this body with a key of its own; the extra server-side
+            // wrap stays on the v1 scheme until the client side is migrated.
             new_pasta.content = encrypt(&new_pasta.content, &random_key);
         } else {
-            new_pasta.content = encrypt(&new_pasta.content, &plain_key);
+            let dek = crypto::new_dek().map_err(|e| {
+                log::error!("{}", e);
+                ErrorInternalServerError("Failed to generate upload key")
+            })?;
+            new_pasta.content = crypto::seal_body(&new_pasta.content, &dek, &crypto_id).map_err(
+                |e| {
+                    log::error!("{}", e);
+                    ErrorInternalServerError("Failed to encrypt upload")
+                },
+            )?;
+            new_pasta.encrypted_key = Some(crypto::wrap_field(&dek, &plain_key).map_err(|e| {
+                log::error!("{}", e);
+                ErrorInternalServerError("Failed to wrap upload key")
+            })?);
         }
     }
 

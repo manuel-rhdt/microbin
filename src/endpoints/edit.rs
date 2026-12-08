@@ -3,7 +3,8 @@ use crate::endpoints::errors::ErrorTemplate;
 use crate::util::animalnumbers::to_u64;
 use crate::util::db::update;
 use crate::util::hashids::to_u64 as hashid_to_u64;
-use crate::util::misc::{decrypt, encrypt, remove_expired};
+use crate::util::crypto;
+use crate::util::misc::remove_expired;
 use crate::{AppState, Pasta, ARGS};
 use actix_multipart::Multipart;
 use actix_web::error::ErrorBadRequest;
@@ -162,26 +163,24 @@ pub async fn post_edit_private(
     if found && !pastas[index].encrypt_client {
         let original_content = pastas[index].content.to_owned();
 
-        // decrypt content temporarily
+        // decrypt content temporarily for the edit form
         if password != "" {
-            let res = decrypt(&original_content, &password);
-            if res.is_ok() {
-                pastas[index]
-                    .content
-                    .replace_range(.., res.unwrap().as_str());
-                // save pasta in database
-                update(Some(&pastas), Some(&pastas[index]));
-            } else {
-                return Ok(HttpResponse::Found()
-                    .append_header((
-                        "Location",
-                        format!(
-                            "{}/auth_edit_private/{}/incorrect",
-                            ARGS.public_path_as_str(),
-                            pastas[index].id_as_animals()
-                        ),
-                    ))
-                    .finish());
+            let id_str = pastas[index].id_as_animals();
+            let wrapped = pastas[index].encrypted_key.clone();
+            match crypto::open_body(&original_content, wrapped.as_deref(), &password, &id_str) {
+                Ok(plain) => pastas[index].content.replace_range(.., &plain),
+                Err(_) => {
+                    return Ok(HttpResponse::Found()
+                        .append_header((
+                            "Location",
+                            format!(
+                                "{}/auth_edit_private/{}/incorrect",
+                                ARGS.public_path_as_str(),
+                                id_str
+                            ),
+                        ))
+                        .finish())
+                }
             }
         }
 
@@ -259,40 +258,52 @@ pub async fn post_submit_edit_private(
     }
 
     if found && pastas[index].editable && !pastas[index].encrypt_client {
-        if pastas[index].readonly {
-            let res = decrypt(pastas[index].encrypted_key.as_ref().unwrap(), &password);
-            if res.is_ok() {
-                pastas[index]
-                    .content
-                    .replace_range(.., &encrypt(&new_content, &password));
-            } else {
-                return Ok(HttpResponse::Found()
-                    .append_header((
-                        "Location",
-                        format!("{}/edit/{}/incorrect", ARGS.public_path_as_str(), pastas[index].id_as_animals()),
-                    ))
-                    .finish());
-            }
-        } else if pastas[index].private {
-            let res = decrypt(&pastas[index].content, &password);
-            if res.is_ok() {
-                pastas[index]
-                    .content
-                    .replace_range(.., &encrypt(&new_content, &password));
-                // save pasta in database
-                update(Some(&pastas), Some(&pastas[index]));
-            } else {
+        let id_str = pastas[index].id_as_animals();
+        let wrapped = pastas[index].encrypted_key.clone();
+
+        if pastas[index].readonly || pastas[index].private {
+            if !crypto::password_ok(&pastas[index].content, wrapped.as_deref(), &password, &id_str) {
                 return Ok(HttpResponse::Found()
                     .append_header((
                         "Location",
                         format!(
                             "{}/auth_edit_private/{}/incorrect",
                             ARGS.public_path_as_str(),
-                            pastas[index].id_as_animals()
+                            id_str
                         ),
                     ))
                     .finish());
             }
+
+            if pastas[index].readonly {
+                // read-only bodies stay in the clear; the password only guards writes
+                pastas[index].content.replace_range(.., &new_content);
+            } else {
+                match crypto::reseal_body(
+                    &pastas[index].content,
+                    wrapped.as_deref(),
+                    &password,
+                    &id_str,
+                    &new_content,
+                ) {
+                    Ok(sealed) => pastas[index].content.replace_range(.., &sealed),
+                    Err(_) => {
+                        return Ok(HttpResponse::Found()
+                            .append_header((
+                                "Location",
+                                format!(
+                                    "{}/auth_edit_private/{}/incorrect",
+                                    ARGS.public_path_as_str(),
+                                    id_str
+                                ),
+                            ))
+                            .finish())
+                    }
+                }
+            }
+
+            // save pasta in database
+            update(Some(&pastas), Some(&pastas[index]));
         }
 
         return Ok(HttpResponse::Found()
@@ -344,51 +355,60 @@ pub async fn post_edit(
 
     remove_expired(&mut pastas);
 
-    for (i, pasta) in pastas.iter().enumerate() {
-        if pasta.id == id {
-            if pasta.editable && !pasta.encrypt_client {
-                if pastas[i].readonly || pastas[i].encrypt_server {
-                    if password != "" {
-                        let res = decrypt(pastas[i].encrypted_key.as_ref().unwrap(), &password);
-                        if res.is_ok() {
-                            pastas[i].content.replace_range(.., &new_content);
-                            // save pasta in database
-                            update(Some(&pastas), Some(&pastas[i]));
-                        } else {
-                            return Ok(HttpResponse::Found()
-                                .append_header((
-                                    "Location",
-                                    format!("{}/edit/{}/incorrect", ARGS.public_path_as_str(), pasta.id_as_animals()),
-                                ))
-                                .finish());
-                        }
-                    } else {
-                        return Ok(HttpResponse::Found()
-                            .append_header((
-                                "Location",
-                                format!("{}/edit/{}/incorrect", ARGS.public_path_as_str(), pasta.id_as_animals()),
-                            ))
-                            .finish());
-                    }
-                } else {
-                    pastas[i].content.replace_range(.., &new_content);
-                    // save pasta in database
-                    update(Some(&pastas), Some(&pastas[i]));
-                }
+    if let Some(i) = pastas.iter().position(|pasta| pasta.id == id) {
+        if pastas[i].editable && !pastas[i].encrypt_client {
+            let id_str = pastas[i].id_as_animals();
+            let wrapped = pastas[i].encrypted_key.clone();
+            let locked = pastas[i].readonly || pastas[i].encrypt_server;
 
+            if locked
+                && (password.is_empty()
+                    || !crypto::password_ok(
+                        &pastas[i].content,
+                        wrapped.as_deref(),
+                        &password,
+                        &id_str,
+                    ))
+            {
                 return Ok(HttpResponse::Found()
                     .append_header((
                         "Location",
-                        format!(
-                            "{}/upload/{}",
-                            ARGS.public_path_as_str(),
-                            pastas[i].id_as_animals()
-                        ),
+                        format!("{}/edit/{}/incorrect", ARGS.public_path_as_str(), id_str),
                     ))
                     .finish());
-            } else {
-                break;
             }
+
+            if pastas[i].readonly || !pastas[i].encrypt_server {
+                pastas[i].content.replace_range(.., &new_content);
+            } else {
+                match crypto::reseal_body(
+                    &pastas[i].content,
+                    wrapped.as_deref(),
+                    &password,
+                    &id_str,
+                    &new_content,
+                ) {
+                    Ok(sealed) => pastas[i].content.replace_range(.., &sealed),
+                    Err(_) => {
+                        return Ok(HttpResponse::Found()
+                            .append_header((
+                                "Location",
+                                format!("{}/edit/{}/incorrect", ARGS.public_path_as_str(), id_str),
+                            ))
+                            .finish())
+                    }
+                }
+            }
+
+            // save pasta in database
+            update(Some(&pastas), Some(&pastas[i]));
+
+            return Ok(HttpResponse::Found()
+                .append_header((
+                    "Location",
+                    format!("{}/upload/{}", ARGS.public_path_as_str(), id_str),
+                ))
+                .finish());
         }
     }
 

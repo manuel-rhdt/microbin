@@ -2182,6 +2182,7 @@ dependencies = [
  "actix-web-httpauth",
  "askama",
  "askama-filters",
+ "base64 0.22.1",
  "bytes",
  "bytesize",
  "chrono",
