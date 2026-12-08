@@ -8,10 +8,15 @@ Status: `util::crypto` is in the tree and **text pastes** go through it (commit 
 No schema change: `Pasta.content` and `Pasta.encrypted_key` are already `String`/`Option<String>`,
 so they carry a three-character marker and a v1 row (no marker) keeps the old code path.
 
+Container (`MBX3`): `magic(4) kdf(1) cipher(1) m_kib(4) t(1) p(1) salt(16)`, then
+`nonce(24 | 12) ciphertext tag(16)`. `cipher` is `1` (XChaCha20-Poly1305, written by Rust) or
+`2` (AES-256-GCM, written by a browser: WebCrypto has no XChaCha and shipping no wasm is worth
+more than one shared cipher). Both readers accept both.
+
 | field | marker | holds |
 |---|---|---|
 | `content` | `v2:` | base64 of an `MBX2` blob, sealed with the paste's DEK |
-| `encrypted_key` | `v2k:` | base64 of an `MBX2` blob: the DEK wrapped under the password |
+| `encrypted_key` | `v2k:` | base64 of an `MBX2` blob: the DEK wrapped under the password (HKDF-SHA256 by default, Argon2id if the blob says so) |
 | `encrypted_key` | `v2p:` | Argon2id PHC string — a verifier for read-only pastes, never a key |
 | `encrypted_key` | none | v1: `magic_crypt(id, password)`, i.e. the id under the password key |
 | `content` | none | v1: `magic_crypt(body, password)`, or client-side hex, or plaintext |
@@ -71,8 +76,12 @@ const key = sodium.crypto_pwhash(32, password, salt, 2, 64 * 1024 * 1024,
 const ct  = sodium.crypto_aead_xchacha20poly1305_ietf_decrypt(null, blob, null, nonce, key);
 ```
 
-`check_libsodium.py` proves a Rust-produced blob opens with exactly those calls. Argon2id default is 19 MiB / t=2 (OWASP's floor): 26 ms measured natively, and the stance is
-that users pick strong passphrases, so the KDF is a floor rather than the main defence.
+`check_libsodium.py` proves a Rust-produced blob opens with exactly those calls. The private path derives its wrapping key with HKDF-SHA256 (~2 us) rather than Argon2id: the
+deployment stance is a single trusted operator with strong passphrases, so memory-hardness buys
+nothing here and 26 ms per open does not fit. The header records which KDF wrote a blob
+(`1` = Argon2id, `2` = HKDF), so both open, and `wrap_field_kdf` can switch per paste without a
+migration. The read-only verifier stays Argon2id — it is a stored hash, the one value that must
+resist offline guessing no matter what.
 
 Replace `padStart(32,"#")` (which makes `"abc"` and `"abc#####"` the same key and throws for any
 password over 32 UTF-8 bytes) and drop the `"!0K"` tag, which is 3 bytes of known plaintext at a

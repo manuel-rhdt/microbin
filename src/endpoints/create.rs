@@ -360,7 +360,7 @@ pub async fn create(
                     ErrorInternalServerError("Failed to encrypt upload")
                 },
             )?;
-            new_pasta.encrypted_key = Some(crypto::wrap_field(&dek, &plain_key).map_err(|e| {
+            new_pasta.encrypted_key = Some(crypto::wrap_field(&dek, &plain_key, &crypto_id).map_err(|e| {
                 log::error!("{}", e);
                 ErrorInternalServerError("Failed to wrap upload key")
             })?);
