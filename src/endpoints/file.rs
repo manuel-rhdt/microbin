@@ -4,8 +4,9 @@ use std::path::PathBuf;
 use crate::args::ARGS;
 use crate::util::auth;
 use crate::util::hashids::to_u64 as hashid_to_u64;
+use crate::util::crypto;
 use crate::util::misc::remove_expired;
-use crate::util::{animalnumbers::to_u64, misc::decrypt_file};
+use crate::util::animalnumbers::to_u64;
 use crate::AppState;
 use actix_multipart::Multipart;
 use actix_web::http::header;
@@ -92,10 +93,24 @@ pub async fn post_secure_file(
                 );
             }
 
-            if let Ok(file) = File::open(&enc_path) {
+            if File::open(&enc_path).is_ok() {
                 // Not compatible with NamedFile from actix_files (it needs a File
                 // to work therefore secure files do not support streaming
-                let decrypted_data: Vec<u8> = decrypt_file(&password, &file)?;
+                let sealed = std::fs::read(&enc_path)
+                    .map_err(|_| actix_web::error::ErrorInternalServerError("read failed"))?;
+                let decrypted_data: Vec<u8> = if pastas[index].encrypt_client {
+                    // Sealed by the browser; the server only stores and returns the bytes.
+                    sealed
+                } else {
+                    let dek = crypto::unwrap_field(
+                        pastas[index].encrypted_key.as_deref().unwrap_or_default(),
+                        &password,
+                        &pastas[index].id_as_animals(),
+                    )
+                    .map_err(|_| actix_web::error::ErrorUnauthorized("wrong password"))?;
+                    crypto::open_bytes(&sealed, &dek)
+                        .map_err(|_| actix_web::error::ErrorUnauthorized("wrong password"))?
+                };
 
                 // Set the content type based on the file extension
                 let content_type = mime_guess::from_path(&filename)

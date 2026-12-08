@@ -1,4 +1,6 @@
-//! Envelope encryption for MicroBin (drop-in replacement for `util::misc::{encrypt, decrypt}`).
+//! Envelope encryption for MicroBin: Argon2id/HKDF-wrapped data keys, XChaCha20-Poly1305 and
+//! AES-256-GCM bodies. There is no legacy cipher path by design — a row that does not carry a
+//! `v3:`/`v3k:`/`v3p:` marker is treated as corrupt, not as ciphertext from an older release.
 //!
 //! Threat model: the ciphertext and the database are untrusted storage. Everything that the
 //! server needs to store in order to serve a paste (salt, Argon2id parameters, nonce) is in the
@@ -418,6 +420,22 @@ pub fn open_chunk(
     Ok(out)
 }
 
+/// Seal a file on disk in place: reads it, writes `<path>.enc`, removes the plaintext.
+/// Whole-file in memory, same as the code it replaces; chunked streaming is a later pass.
+pub fn seal_file_in_place(
+    path: &std::path::Path,
+    dek: &[u8; DEK_LEN],
+) -> Result<(), CryptoError> {
+    let plain = std::fs::read(path).map_err(|_| CryptoError::Malformed)?;
+    let prefix = random16()?;
+    let sealed = seal_bytes(&plain, dek, &prefix)?;
+    let mut enc = path.as_os_str().to_owned();
+    enc.push(".enc");
+    std::fs::write(&enc, sealed).map_err(|_| CryptoError::Malformed)?;
+    std::fs::remove_file(path).map_err(|_| CryptoError::Malformed)?;
+    Ok(())
+}
+
 /// Convenience wrapper for in-memory blobs (attachments up to a few MiB).
 pub fn seal_bytes(payload: &[u8], dek: &[u8; DEK_LEN], prefix: &[u8; 16]) -> Result<Vec<u8>, CryptoError> {
     let mut out = Vec::with_capacity(payload.len() + 4 * 20 + 64);
@@ -533,13 +551,12 @@ pub fn open_body(
     password: &str,
     id: &str,
 ) -> Result<String, CryptoError> {
-    if let Some(raw) = content.strip_prefix(BODY_PREFIX) {
-        let dek = unwrap_field(wrapped.ok_or(CryptoError::Malformed)?, password, id)?;
-        let plain = open_with_dek(&from_b64(raw)?, &dek, id)?;
-        return String::from_utf8(plain).map_err(|_| CryptoError::Malformed);
-    }
-    // v1: the password was used as the AES key directly.
-    crate::util::misc::decrypt(content, password).map_err(|_| CryptoError::AuthFailed)
+    let raw = content
+        .strip_prefix(BODY_PREFIX)
+        .ok_or(CryptoError::Malformed)?;
+    let dek = unwrap_field(wrapped.ok_or(CryptoError::Malformed)?, password, id)?;
+    let plain = open_with_dek(&from_b64(raw)?, &dek, id)?;
+    String::from_utf8(plain).map_err(|_| CryptoError::Malformed)
 }
 
 /// True when `password` is the one that protects this paste.
@@ -557,35 +574,7 @@ pub fn password_ok(
             return password_hash_check(phc, password).unwrap_or(false);
         }
     }
-    if content.starts_with(BODY_PREFIX) {
-        return open_body(content, wrapped, password, id).is_ok();
-    }
-    if let Some(w) = wrapped {
-        if w.starts_with(WRAP_PREFIX) {
-            return unwrap_field(w, password, id).is_ok();
-        }
-        // v1 read-only: encrypted_key was the *numeric* id, encrypted under the password.
-        if let Some(numeric) = legacy_numeric_id(id) {
-            if crate::util::misc::decrypt(w, password)
-                .map(|plain| plain == numeric)
-                .unwrap_or(false)
-            {
-                return true;
-            }
-        }
-    }
-    // v1 private, and v1 client-side bodies: the body itself is the check.
-    crate::util::misc::decrypt(content, password).is_ok()
-}
-
-/// The decimal id a v1 row was sealed against, recovered from the public slug.
-fn legacy_numeric_id(slug: &str) -> Option<String> {
-    let id = if crate::args::ARGS.hash_ids {
-        crate::util::hashids::to_u64(slug).ok()?
-    } else {
-        crate::util::animalnumbers::to_u64(slug).ok()?
-    };
-    Some(id.to_string())
+    content.starts_with(BODY_PREFIX) && open_body(content, wrapped, password, id).is_ok()
 }
 
 /// Re-seal an edited body with the DEK the paste already has.
@@ -596,12 +585,11 @@ pub fn reseal_body(
     id: &str,
     new_plain: &str,
 ) -> Result<String, CryptoError> {
-    if content.starts_with(BODY_PREFIX) {
-        let dek = unwrap_field(wrapped.ok_or(CryptoError::Malformed)?, password, id)?;
-        return seal_body(new_plain, &dek, id);
+    if !content.starts_with(BODY_PREFIX) {
+        return Err(CryptoError::Malformed);
     }
-    // v1 rows: stay on the old scheme, the next successful read migrates them.
-    Ok(crate::util::misc::encrypt(new_plain, password))
+    let dek = unwrap_field(wrapped.ok_or(CryptoError::Malformed)?, password, id)?;
+    seal_body(new_plain, &dek, id)
 }
 
 
@@ -827,16 +815,13 @@ mod tests {
     }
 
     #[test]
-    fn v1_rows_still_open() {
-        // exactly what a pre-migration row contains: magic_crypt base64, password as the key
-        let legacy_body = crate::util::misc::encrypt("old paste", "pw");
-        let legacy_key = crate::util::misc::encrypt("41234", "pw");
+    fn unmarked_rows_are_rejected() {
+        // a body without the marker is not ciphertext from some older release: there is none
         assert_eq!(
-            open_body(&legacy_body, Some(&legacy_key), "pw", "41234").unwrap(),
-            "old paste"
+            open_body("not a v3 body", None, "pw", "crab"),
+            Err(CryptoError::Malformed)
         );
-        assert!(password_ok(&legacy_body, Some(&legacy_key), "pw", "41234"));
-        assert!(!password_ok(&legacy_body, Some(&legacy_key), "wrong", "41234"));
+        assert!(!password_ok("not a v3 body", None, "pw", "crab"));
     }
 
     #[test]

@@ -2,7 +2,7 @@ use crate::pasta::{Pasta, PastaFile};
 use crate::util::animalnumbers::to_animal_names;
 use crate::util::db::insert;
 use crate::util::hashids::to_hashids;
-use crate::util::misc::{encrypt, encrypt_file, is_valid_url};
+use crate::util::misc::is_valid_url;
 use crate::util::crypto;
 use crate::args::{Args, ARGS};
 use crate::AppState;
@@ -142,7 +142,6 @@ pub async fn create(
         attachments: None,
     };
 
-    let mut random_key: String = String::from("");
     let mut plain_key: String = String::from("");
     let mut uploader_password = String::from("");
 
@@ -158,10 +157,10 @@ pub async fn create(
                 }
                 continue;
             }
-            "random_key" => {
-                while let Some(chunk) = field.try_next().await? {
-                    random_key = std::str::from_utf8(&chunk).unwrap().to_string();
-                }
+            // Client-side pastes keep their DEK in the URL fragment; these two fields are
+            // drained so multipart parsing stays in order and nothing is stored.
+            "random_key" | "encrypted_random_key" => {
+                while field.try_next().await?.is_some() {}
                 continue;
             }
             "privacy" => {
@@ -192,13 +191,7 @@ pub async fn create(
                 }
                 continue;
             }
-            "encrypted_random_key" => {
-                while let Some(chunk) = field.try_next().await? {
-                    new_pasta.encrypted_key =
-                        Some(std::str::from_utf8(&chunk).unwrap().to_string());
-                }
-                continue;
-            }
+
             "expiration" => {
                 let mut expiration_str = String::new();
                 while let Some(chunk) = field.try_next().await? {
@@ -335,6 +328,14 @@ pub async fn create(
     let id = new_pasta.id;
     let crypto_id = new_pasta.id_as_animals();
 
+    // "Require a password to retrieve" is the whole point of these two levels; an empty one
+    // would silently store a guessable key.
+    if ((new_pasta.encrypt_server && !new_pasta.encrypt_client) || new_pasta.readonly)
+        && plain_key.is_empty()
+    {
+        return Err(ErrorBadRequest("This upload type requires a password"));
+    }
+
     // Read-only pastes keep their body in the clear; the password only guards edits, so it is
     // stored as a verifier and never used as a key.
     if plain_key != *"" && new_pasta.readonly {
@@ -344,26 +345,30 @@ pub async fn create(
         })?);
     }
 
-    if new_pasta.encrypt_server && !new_pasta.readonly && new_pasta.content != *"" {
-        if new_pasta.encrypt_client {
-            // The browser already sealed this body with a key of its own; the extra server-side
-            // wrap stays on the v1 scheme until the client side is migrated.
-            new_pasta.content = encrypt(&new_pasta.content, &random_key);
-        } else {
-            let dek = crypto::new_dek().map_err(|e| {
+    // Server-side private: one DEK for the body and every attachment. A client-side (secret)
+    // paste brings its own key and the server never holds it, so there is nothing to derive.
+    let mut dek: Option<[u8; crypto::DEK_LEN]> = None;
+    if new_pasta.encrypt_server && !new_pasta.readonly && !new_pasta.encrypt_client {
+        let key = crypto::new_dek().map_err(|e| {
+            log::error!("{}", e);
+            ErrorInternalServerError("Failed to generate upload key")
+        })?;
+        new_pasta.encrypted_key =
+            Some(crypto::wrap_field(&key, &plain_key, &crypto_id).map_err(|e| {
                 log::error!("{}", e);
-                ErrorInternalServerError("Failed to generate upload key")
-            })?;
-            new_pasta.content = crypto::seal_body(&new_pasta.content, &dek, &crypto_id).map_err(
+                ErrorInternalServerError("Failed to wrap upload key")
+            })?);
+        dek = Some(key);
+    }
+
+    if let Some(key) = dek {
+        if new_pasta.content != *"" {
+            new_pasta.content = crypto::seal_body(&new_pasta.content, &key, &crypto_id).map_err(
                 |e| {
                     log::error!("{}", e);
                     ErrorInternalServerError("Failed to encrypt upload")
                 },
             )?;
-            new_pasta.encrypted_key = Some(crypto::wrap_field(&dek, &plain_key, &crypto_id).map_err(|e| {
-                log::error!("{}", e);
-                ErrorInternalServerError("Failed to wrap upload key")
-            })?);
         }
     }
 
@@ -378,22 +383,29 @@ pub async fn create(
             }
         }
 
-        for file in files_to_encrypt {
-             let filepath = format!(
-                "{}/attachments/{}/{}",
-                ARGS.data_dir,
-                &new_pasta.id_as_animals(),
-                &file.name()
-            );
-            if new_pasta.encrypt_client {
-                encrypt_file(&random_key, &filepath).expect("Failed to encrypt file with random key")
-            } else {
-                encrypt_file(&plain_key, &filepath).expect("Failed to encrypt file with plain key")
+        // Client-side pastes arrive with sealed bytes; nothing to do. Server-side pastes get
+        // the same DEK as the body.
+        if !new_pasta.encrypt_client {
+            for file in files_to_encrypt {
+                let filepath = format!(
+                    "{}/attachments/{}/{}",
+                    ARGS.data_dir,
+                    &new_pasta.id_as_animals(),
+                    &file.name()
+                );
+                if let Some(key) = dek {
+                    if let Err(e) = crypto::seal_file_in_place(std::path::Path::new(&filepath), &key)
+                    {
+                        log::error!("Failed to encrypt attachment {}: {}", file.name(), e);
+                        return Err(ErrorInternalServerError("Failed to encrypt attachment"));
+                    }
+                }
             }
         }
     }
 
     let encrypt_server = new_pasta.encrypt_server;
+    let encrypt_client = new_pasta.encrypt_client;
 
     {
         let mut pastas = data.pastas.lock().unwrap();
@@ -412,7 +424,8 @@ pub async fn create(
         to_animal_names(id)
     };
 
-    if encrypt_server {
+    // client-side pastes need no password prompt: the key is in the URL fragment
+    if encrypt_server && !encrypt_client {
         Ok(HttpResponse::Found()
             .append_header(("Location", format!("{}/auth/{}/success", ARGS.public_path_as_str(), slug)))
             .finish())

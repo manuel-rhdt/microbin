@@ -51,7 +51,7 @@ fn pastaresponse(
     }
 
     if found {
-        if pastas[index].encrypt_server && password == *"" {
+        if pastas[index].encrypt_server && !pastas[index].encrypt_client && password == *"" {
             return HttpResponse::Found()
                 .append_header((
                     "Location",
@@ -377,7 +377,7 @@ pub async fn postrawpasta(
     }
 
     if found {
-        if pastas[index].encrypt_server && password == *"" {
+        if pastas[index].encrypt_server && !pastas[index].encrypt_client && password == *"" {
             return Ok(HttpResponse::Found()
                 .append_header((
                     "Location",
