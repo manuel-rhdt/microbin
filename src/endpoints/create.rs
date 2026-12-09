@@ -424,33 +424,36 @@ pub async fn create(
         to_animal_names(id)
     };
 
-    // client-side pastes need no password prompt: the key is in the URL fragment
-    if encrypt_server && !encrypt_client {
-        Ok(HttpResponse::Found()
-            .append_header(("Location", format!("{}/auth/{}/success", ARGS.public_path_as_str(), slug)))
-            .finish())
-    } else {
-        // Generate time-limited token for initial view using Hashids
-        let timenow = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_secs();
-        let expiry = timenow + 15; // 15 seconds validity
-        
-        // Use global HARSH instance
-        let encoded_token = crate::util::hashids::HARSH.encode(&[expiry, id]);
+    // Generate the owner token before the branch: a private paste's creator needs it too, both
+    // to skip the read counter and to open the paste they set a password for a second ago.
+    let timenow = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    // 10 minutes, not 15 s: the token is bound to one paste id and only skips a read counter
+    // and the password prompt for that paste. Upstream's 15 s expiry is shorter than the
+    // round trip itself (discover HEAD, AAAA and TCP connect cost ~17 s), so the owner's
+    // first view of their own paste already arrived expired.
+    let expiry = timenow + 600;
 
-        Ok(HttpResponse::Found()
-            .append_header((
-                "Location",
-                format!("{}/upload/{}", ARGS.public_path_as_str(), slug),
-            ))
-            .cookie(
-                Cookie::build("owner_token", encoded_token)
-                    .path("/")
-                    .max_age(actix_web::cookie::time::Duration::seconds(15))
-                    .finish(),
-            )
-            .finish())
-    }
+    // Use global HARSH instance
+    let encoded_token = crate::util::hashids::HARSH.encode(&[expiry, id]);
+
+    // a private paste points at the form so the creator can copy the link (and sees the body,
+    // because the owner token travels with the cookie)
+    let redirect = if encrypt_server && !encrypt_client {
+        format!("{}/auth/{}/success", ARGS.public_path_as_str(), slug)
+    } else {
+        format!("{}/upload/{}", ARGS.public_path_as_str(), slug)
+    };
+
+    Ok(HttpResponse::Found()
+        .append_header(("Location", redirect))
+        .cookie(
+            Cookie::build("owner_token", encoded_token)
+                .path("/")
+                .max_age(actix_web::cookie::time::Duration::seconds(600))
+                .finish(),
+        )
+        .finish())
 }

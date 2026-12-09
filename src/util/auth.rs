@@ -4,6 +4,7 @@ use actix_web::web::Bytes;
 use actix_web::{error, Error};
 use actix_web_httpauth::extractors::basic::BasicAuth;
 use futures::TryStreamExt;
+use percent_encoding::percent_decode;
 
 use crate::args::ARGS;
 
@@ -35,4 +36,27 @@ pub async fn password_from_multipart(mut payload: Multipart) -> Result<String, E
         }
     }
     Ok(password)
+}
+
+/// The password for a read from the query string (`?password=…`), so `curl` can fetch a
+/// server-side encrypted paste without replaying the auth form. The body ends up in a URL,
+/// which lands in shell history and proxy logs — prefer the POST form when that matters.
+pub fn password_from_query(query: &str) -> Option<String> {
+    let mut password: Option<String> = None;
+    for pair in query.split('&') {
+        let (key, value) = match pair.split_once('=') {
+            Some(kv) => kv,
+            None => continue,
+        };
+        if key != "password" {
+            continue;
+        }
+        // the form posts a raw field, but a percent-encoded one must work too
+        password = Some(
+            percent_decode(value.as_bytes())
+                .decode_utf8_lossy()
+                .into_owned(),
+        );
+    }
+    password
 }

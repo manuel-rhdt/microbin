@@ -217,52 +217,8 @@ pasta.file_embeddable() && !pasta.encrypt_client && !pasta.attachments.is_some()
   // {% endif %}
 
 
-  function copyToClipboard(text, buttonElement, originalLabel) {
-    if (navigator.clipboard && navigator.clipboard.writeText) {
-      navigator.clipboard.writeText(text).then(() => {
-        showCopiedFeedback(buttonElement, originalLabel);
-      }).catch(err => {
-        console.error('Failed to copy using Clipboard API: ', err);
-        fallbackCopyTextToClipboard(text, buttonElement, originalLabel);
-      });
-    } else {
-      fallbackCopyTextToClipboard(text, buttonElement, originalLabel);
-    }
-  }
-
-  function fallbackCopyTextToClipboard(text, buttonElement, originalLabel) {
-    var textArea = document.createElement("textarea");
-    textArea.value = text;
-
-    // Ensure it's not visible but part of the DOM
-    textArea.style.position = "fixed";
-    textArea.style.left = "-9999px";
-    textArea.style.top = "0";
-    document.body.appendChild(textArea);
-
-    textArea.focus();
-    textArea.select();
-
-    try {
-      var successful = document.execCommand('copy');
-      if (successful) {
-        showCopiedFeedback(buttonElement, originalLabel);
-      } else {
-        console.error('Fallback: Copying text command was unsuccessful');
-      }
-    } catch (err) {
-      console.error('Fallback: Oops, unable to copy', err);
-    }
-
-    document.body.removeChild(textArea);
-  }
-
-  function showCopiedFeedback(buttonElement, originalLabel) {
-    buttonElement.innerHTML = "Copied";
-    setTimeout(() => {
-      buttonElement.innerHTML = originalLabel;
-    }, 1000);
-  }
+  const copyToClipboard = (text, buttonElement, originalLabel) =>
+    MicrobinClipboard.copyToClipboard(text, buttonElement, originalLabel);
 
   function escapeHtml(unsafe) {
     return unsafe

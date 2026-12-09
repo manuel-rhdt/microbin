@@ -1,41 +1,52 @@
 {% include "header.html" %}
 
+{# The create redirect for a server-side (private) paste lands on /auth/<id>/success, so this is
+   the only point where the link is handed out: show it with a copy button or the paste is lost
+   to the person who made it. #}
+{% if status == "incorrect" %}
+<b>Incorrect password.</b> <br>
+{% endif %}
+{% if status == "success" || status == "incorrect" || status == "" %}
 <form id="auth-form" method="POST" action="{{ args.public_path_as_str() }}/{{path}}/{{id}}" enctype="multipart/form-data">
   {% if status == "success" %}
   <b>
     Success!
   </b> <br>
-  
+  <div>
+    Your paste is at
+    <code id="paste-url">{{ args.public_path_as_str() }}/p/{{ id }}</code>
+    <button type="button" id="copy-link-button" class="small-button">Copy link</button>
+  </div>
+  <br>
+  {% endif %}
+
   <label for="password" style="margin-bottom: 0.5rem;"> Please enter the
     password to access or modify this upload. <sup>
       <a href="{{ args.public_path_as_str() }}/guide#encryption">?</a></sup></label>
   <input id="password-field" placeholder="Password" name="password" type="password" autocomplete="off" />
   <button>Okay</button>
-
-  {% if status == "incorrect" %}
-  <b>
-    Incorrect password.
-  </b>
-  {% endif %}
 </form>
-
-
+<script type="text/javascript" src="{{ args.public_path_as_str() }}/static/clipboard.js"></script>
 <script>
+
+  const copyBtn = document.getElementById("copy-link-button");
+  if (copyBtn) {
+    copyBtn.onclick = function () {
+      const text = document.getElementById("paste-url").textContent;
+      MicrobinClipboard.copyToClipboard(text, copyBtn, "Copy link");
+    };
+  }
 
   const form = document.getElementById("auth-form");
   const passwordField = document.getElementById("password-field");
 
+  // The password is sent as-is: the server derives the key from it and authenticates the
+  // unwrap. Nothing is derived here any more (no decryptWithPassword, no hidden field).
   form.onsubmit = function () {
 
     if (passwordField.value.trim() == "") {
       passwordField.focus();
       return false;
-    }
-
-    let key = decryptWithPassword(passwordField.value, "{{ encrypted_key }}");
-
-    if (key) {
-      passwordHiddenField.value = key;
     }
 
   };
