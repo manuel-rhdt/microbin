@@ -74,6 +74,11 @@ client-side branch (secret pastes never hit `/auth`); and attachments on `secret
 refused until they are sealed with the same key, because storing them in the clear would be worse
 than the missing feature.
 
+The read page is fragment-aware: *Copy URL* appends `location.hash` at click time (a shared link
+without it is undecryptable), while the self-link, *QR*, *Copy Redirect* and *Edit* affordances are
+suppressed for link-key pastes — each of them would hand out or navigate to a URL without the key.
+The raw link stays, labelled *Raw Ciphertext*, because it is the entry point for a CLI decryptor.
+
 ## 4. What this does not fix
 
 * The operator still controls the JS that does the crypto; a CLI decryptor or the fragment-key
