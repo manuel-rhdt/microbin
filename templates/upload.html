@@ -362,6 +362,11 @@ pasta.file_embeddable() && !pasta.encrypt_client && !pasta.attachments.is_some()
         // the key did its job: the prompt has no business staying on screen
         const box = document.getElementById("decryption");
         if (box) box.style.display = "none";
+        // Put the key back in the address bar. The password POST dropped it, and a user copying
+        // the URL from there would otherwise get a link nobody can open.
+        if (location.hash.indexOf("k=") === -1) {
+          history.replaceState(null, "", location.pathname + location.search + "#k=" + MicrobinLink.b64urlEncode(key));
+        }
         return true;
       } catch (e) {
         // never fall back to showing the sealed body — say what happened instead
