@@ -322,8 +322,9 @@ pasta.file_embeddable() && !pasta.encrypt_client && !pasta.attachments.is_some()
         // {% if pasta.extension == "auto" %}
         hljs.highlightAll();
         // {% endif %}
-        const status = document.getElementById("decrypt-status");
-        if (status) status.textContent = "";
+        // the key did its job: the prompt has no business staying on screen
+        const box = document.getElementById("decryption");
+        if (box) box.style.display = "none";
         return true;
       } catch (e) {
         keyField && (keyField.placeholder = "Wrong key");
@@ -331,10 +332,25 @@ pasta.file_embeddable() && !pasta.encrypt_client && !pasta.attachments.is_some()
       }
     }
 
-    // the fragment key is preferred; typing it in is only a fallback for a truncated link
-    const fragmentKey = MicrobinLink.keyFromFragment(location.hash);
+    // the fragment is preferred; sessionStorage holds it across the password POST, and typing
+    // it in is the last resort for a link that lost its fragment on a machine with no storage
+    function keyFromSession() {
+      try {
+        const parked = sessionStorage.getItem("microbin_key_{{ pasta.id_as_animals() }}");
+        return parked ? MicrobinLink.keyFromFragment("#" + parked) : null;
+      } catch (e) {
+        return null;
+      }
+    }
+
+    const fragmentKey = MicrobinLink.keyFromFragment(location.hash) || keyFromSession();
     if (fragmentKey && content) {
       await open(fragmentKey);
+      if (keyField) {
+        keyField.value = MicrobinLink.b64urlEncode(fragmentKey);
+      }
+    } else if (keyField) {
+      keyField.placeholder = "Paste the key from the link";
     }
 
     if (decryptButton) {

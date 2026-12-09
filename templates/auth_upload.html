@@ -25,17 +25,23 @@
   const form = document.getElementById("auth-form");
   const passwordField = document.getElementById("password-field");
 
+  // The link key rides in the URL fragment, which is never sent to the server and does not
+  // survive a form POST (the POST target has no fragment of its own). Park it in
+  // sessionStorage so the read page can still strip the inner layer after the password.
+  const keyMatch = /(?:^#|&)k=[A-Za-z0-9_-]+$/.exec(location.hash || "");
+  if (keyMatch) {
+    try {
+      sessionStorage.setItem("microbin_key_{{ id }}", keyMatch[0].replace(/^#/, ""));
+    } catch (e) {
+      // storage disabled: the read page falls back to the key field
+    }
+  }
+
   form.onsubmit = function () {
 
     if (passwordField.value.trim() == "") {
       passwordField.focus();
       return false;
-    }
-
-    let key = decryptWithPassword(passwordField.value, "{{ encrypted_key }}");
-
-    if (key) {
-      passwordHiddenField.value = key;
     }
 
   };
