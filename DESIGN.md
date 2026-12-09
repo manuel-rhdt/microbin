@@ -31,8 +31,11 @@ Password protection is now:
 * **read-only** — body stays plaintext; `encrypted_key = v2p:…` guards edits/deletes.
 * **private** — `dek = new_dek()`, `content = v3:…` sealed with it, `encrypted_key = v3k:…`. A
   password change rewraps the DEK and does not touch the body.
-* **secret (client-side)** — the browser seals the body with a key it never sends (URL fragment);
-  the server stores the `v3:` blob verbatim and adds no layer of its own.
+* **secret (password + link key)** — both layers, and both are required. The browser seals the
+  body with a key that never leaves the URL fragment, and the *same* server-side wrap as
+  `private` is applied on top. So `content = v3:( seal(DEK', seal(K, plaintext)) )` and
+  `encrypted_key = v3k:…`. The link alone is useless without the password, and the password alone
+  is useless without the link. There is no passwordless encrypted paste.
 
 ## 2. Rust call sites
 
@@ -65,14 +68,19 @@ does the sealing with `crypto.subtle`:
   paste id before upload (`create.rs` assigns it), and it does not need to: the key is unique per
   paste, so a blob served at another paste's URL fails at the tag. Server-side pastes keep the id
   bound, which is what protects a *shared password* across pastes.
-* create (`index.html`): seal, post, then `<redirect>#k=…`
-* read (`upload.html`): parse the fragment, decrypt on load; a link without a fragment says so
-  instead of showing a password box.
+* create (`index.html`): require a password, seal the body, post both, then redirect with `#k=…`
+* read (`upload.html`): the server asks for the password first (it cannot produce the body
+  otherwise); the page then strips the *inner* layer with the fragment key. The key field is a
+  fallback for a link that lost its fragment.
 
-Consequences worth knowing: `aes-js` and `assets/aes.js` are gone; `auth_upload.html` lost its
-client-side branch (secret pastes never hit `/auth`); and attachments on `secret` pastes are
-refused until they are sealed with the same key, because storing them in the clear would be worse
-than the missing feature.
+Consequences worth knowing: `aes-js` and `assets/aes.js` are gone. Attachments do **not** get the
+link key — the fragment key covers only the text — so attachments on a `secret` paste are sealed
+with the outer DEK alone and are readable with the password, not the link.
+
+Threat model, stated plainly: `secret` protects against a **leaked link** (password still
+required) and against a **stolen database** (two layers, neither key present). It does *not*
+protect against the operator, who serves the JS and holds the password. `private` protects only
+against the database at rest.
 
 ## 4. What this does not fix
 

@@ -328,11 +328,10 @@ pub async fn create(
     let id = new_pasta.id;
     let crypto_id = new_pasta.id_as_animals();
 
-    // "Require a password to retrieve" is the whole point of these two levels; an empty one
-    // would silently store a guessable key.
-    if ((new_pasta.encrypt_server && !new_pasta.encrypt_client) || new_pasta.readonly)
-        && plain_key.is_empty()
-    {
+    // "Require a password to retrieve" is the whole point of these levels; an empty one would
+    // silently store a guessable key. `secret` qualifies too: its link key is the other half of
+    // the secret, never the whole of it.
+    if (new_pasta.encrypt_server || new_pasta.readonly) && plain_key.is_empty() {
         return Err(ErrorBadRequest("This upload type requires a password"));
     }
 
@@ -345,10 +344,11 @@ pub async fn create(
         })?);
     }
 
-    // Server-side private: one DEK for the body and every attachment. A client-side (secret)
-    // paste brings its own key and the server never holds it, so there is nothing to derive.
+    // One DEK for the body and every attachment, for both encrypted modes. A `secret` paste's
+    // body arrives already sealed by the browser under its link key; this DEK is what the
+    // password wraps, so the server needs the password to reach even that inner ciphertext.
     let mut dek: Option<[u8; crypto::DEK_LEN]> = None;
-    if new_pasta.encrypt_server && !new_pasta.readonly && !new_pasta.encrypt_client {
+    if new_pasta.encrypt_server && !new_pasta.readonly {
         let key = crypto::new_dek().map_err(|e| {
             log::error!("{}", e);
             ErrorInternalServerError("Failed to generate upload key")
@@ -383,9 +383,9 @@ pub async fn create(
             }
         }
 
-        // Client-side pastes arrive with sealed bytes; nothing to do. Server-side pastes get
-        // the same DEK as the body.
-        if !new_pasta.encrypt_client {
+        // Attachments are sealed with the same DEK as the body, in both encrypted modes: a
+        // secret paste's link key only covers the text, so the file must not sit in the clear.
+        {
             for file in files_to_encrypt {
                 let filepath = format!(
                     "{}/attachments/{}/{}",
@@ -424,8 +424,9 @@ pub async fn create(
         to_animal_names(id)
     };
 
-    // client-side pastes need no password prompt: the key is in the URL fragment
-    if encrypt_server && !encrypt_client {
+    // Both encrypted modes need the password form: for `private` it is the only key, for
+    // `secret` it is half of it. There is no passwordless encrypted paste any more.
+    if encrypt_server {
         Ok(HttpResponse::Found()
             .append_header(("Location", format!("{}/auth/{}/success", ARGS.public_path_as_str(), slug)))
             .finish())

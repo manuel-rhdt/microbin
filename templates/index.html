@@ -316,10 +316,13 @@
         // {% if args.encryption_client_side %}
         // Link-key paste: sealed here, key goes into the URL fragment, server sees ciphertext.
         if (privacyDropdown.value === "secret") {
-            if (hiddenFileButton && hiddenFileButton.files.length > 0) {
+            // The link key is half the secret; the server-side password is the other half and
+            // is mandatory, so it must be set before anything is sealed.
+            if (passwordField.value.trim() === "") {
                 submitButton.disabled = false;
                 submitButton.value = 'Save';
-                alert('Attachments are not supported on secret uploads yet.');
+                alert('Secure uploads need a password as well as the link key. Enter one first.');
+                passwordField.focus();
                 return false;
             }
             submitButton.disabled = true;
@@ -327,9 +330,9 @@
             await new Promise(r => setTimeout(r, 10));
 
             linkKey = MicrobinLink.newKey();
-            hiddenPlainKeyField.name = "";
             hiddenRandomKeyField.name = "";
             hiddenEncryptedRandomKeyField.name = "";
+            hiddenPlainKeyField.value = passwordField.value;
             content.value = contentInput.value.trim() !== ""
                 ? await MicrobinLink.sealText(contentInput.value, linkKey)
                 : contentInput.value;

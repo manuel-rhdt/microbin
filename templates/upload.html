@@ -48,7 +48,19 @@
 <span style="margin-left: auto; margin-right: auto; display: flex;
 justify-content: center; align-items: center;">
   <div id="decryption">
-    <p id="decrypt-status" style="margin: 0;">Decrypting…</p>
+    {% if pasta.content != "" %}
+    <label for="password-field" style="margin-bottom: 0.5em;">
+      Please enter your key to decrypt this upload. <sup> <a href="{{ args.public_path_as_str() }}/guide#encryption">?</a></sup>
+    </label>
+    <input class="small-button" placeholder="Key" style="margin-right: 0.5rem" type="password" id="password-field"
+      autocomplete="off" />
+    <button class="small-button" id="decrypt-button" style="margin-right:
+    0.5rem">
+      <b>
+        Decrypt text
+      </b>
+    </button>
+    {%- endif %}
   </div>
 </span>
 {%- endif %}
@@ -296,29 +308,55 @@ pasta.file_embeddable() && !pasta.encrypt_client && !pasta.attachments.is_some()
   }
 
   // {% if pasta.encrypt_client %}
-  // The key is in the URL fragment, which the browser never sends to the server.
+  // A secret paste needs BOTH the password (the server refuses to release the body without it)
+  // and the link key. The key comes from the URL fragment, or from the field if the link lost it.
   (async function () {
-    const status = document.getElementById("decrypt-status");
-    const key = MicrobinLink.keyFromFragment(location.hash);
-    if (!key) {
-      status.textContent =
-        'This link is missing its key. Everything after the "#" is required to decrypt it.';
-      return;
+    const decryptButton = document.getElementById("decrypt-button");
+    const keyField = document.getElementById("password-field");
+
+    async function open(key) {
+      try {
+        const text = await MicrobinLink.openText(content, key);
+        content = text;
+        contentElement.innerHTML = wrapStringInCodeLines(escapeHtml(text));
+        // {% if pasta.extension == "auto" %}
+        hljs.highlightAll();
+        // {% endif %}
+        const status = document.getElementById("decrypt-status");
+        if (status) status.textContent = "";
+        return true;
+      } catch (e) {
+        keyField && (keyField.placeholder = "Wrong key");
+        return false;
+      }
     }
-    if (!content) {
-      status.textContent = "";
-      return;
+
+    // the fragment key is preferred; typing it in is only a fallback for a truncated link
+    const fragmentKey = MicrobinLink.keyFromFragment(location.hash);
+    if (fragmentKey && content) {
+      await open(fragmentKey);
     }
-    try {
-      const text = await MicrobinLink.openText(content, key);
-      content = text;
-      status.textContent = "";
-      contentElement.innerHTML = wrapStringInCodeLines(escapeHtml(text));
-      // {% if pasta.extension == "auto" %}
-      hljs.highlightAll();
-      // {% endif %}
-    } catch (e) {
-      status.textContent = "Wrong key for this paste, or the paste was modified.";
+
+    if (decryptButton) {
+      decryptButton.addEventListener("click", () => {
+        const typed = keyField.value.trim();
+        if (typed === "") {
+          keyField.focus();
+          return;
+        }
+        let key = null;
+        try {
+          key = MicrobinLink.b64urlDecode(typed);
+        } catch (e) {
+          key = null;
+        }
+        if (!key || key.length !== 32) {
+          keyField.value = "";
+          keyField.placeholder = "That is not a 32-byte key";
+          return;
+        }
+        open(key);
+      });
     }
   })();
 // {% endif %}
