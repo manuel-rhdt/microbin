@@ -306,12 +306,10 @@ pub async fn post_submit_edit_private(
             update(Some(&pastas), Some(&pastas[index]));
         }
 
-        // The editor proved the password a moment ago, so send them back to the paste rather
-        // than to the "success" form, which would ask for the same password again.
         return Ok(HttpResponse::Found()
             .append_header((
                 "Location",
-                format!("{}/p/{}", ARGS.public_path_as_str(), pastas[index].id_as_animals()),
+                format!("{}/auth/{}/success", ARGS.public_path_as_str(), pastas[index].id_as_animals()),
             ))
             .finish());
     }

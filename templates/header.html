@@ -13,7 +13,6 @@
     <link rel="icon" type="image/svg+xml" href="{{ args.public_path_as_str()    }}/static/favicon.ico">
 
     <script type="text/javascript" src="{{ args.public_path_as_str() }}/static/linkkey.js"></script>
-    <script type="text/javascript" src="{{ args.public_path_as_str() }}/static/clipboard.js"></script>
     {% if !args.pure_html %} {% if args.custom_css.as_ref().is_none() ||
     args.custom_css.as_ref().unwrap() == "" %}
     <link rel="stylesheet" href="{{ args.public_path_as_str() }}/static/water.css">

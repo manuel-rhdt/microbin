@@ -26,7 +26,6 @@ fn pastaresponse(
     id: web::Path<String>,
     password: String,
     skip_increment: bool,
-    owner: bool,
 ) -> HttpResponse {
     // get access to the pasta collection
     let mut pastas = data.pastas.lock().unwrap();
@@ -52,13 +51,7 @@ fn pastaresponse(
     }
 
     if found {
-        // A server-side paste with no password cannot be shown. The one exception is the owner,
-        // who just created it and holds a 15 s token for it.
-        if pastas[index].encrypt_server
-            && !pastas[index].encrypt_client
-            && password.is_empty()
-            && !owner
-        {
+        if pastas[index].encrypt_server && !pastas[index].encrypt_client && password == *"" {
             return HttpResponse::Found()
                 .append_header((
                     "Location",
@@ -77,8 +70,7 @@ fn pastaresponse(
 
         let original_content = pastas[index].content.to_owned();
 
-        // decrypt content temporarily. An owner view has no password (the token is the
-        // credential), so the sealed body is what gets rendered — same as the /auth page.
+        // decrypt content temporarily
         if password != *"" && !original_content.is_empty() {
             let id_str = pastas[index].id_as_animals();
             let wrapped = pastas[index].encrypted_key.clone();
@@ -140,7 +132,7 @@ pub async fn postpasta(
     payload: Multipart,
 ) -> Result<HttpResponse, Error> {
     let password = auth::password_from_multipart(payload).await?;
-    Ok(pastaresponse(data, id, password, false, false))
+    Ok(pastaresponse(data, id, password, false))
 }
 
 #[post("/p/{id}")]
@@ -150,7 +142,7 @@ pub async fn postshortpasta(
     payload: Multipart,
 ) -> Result<HttpResponse, Error> {
     let password = auth::password_from_multipart(payload).await?;
-    Ok(pastaresponse(data, id, password, false, false))
+    Ok(pastaresponse(data, id, password, false))
 }
 
 #[get("/upload/{id}")]
@@ -160,7 +152,6 @@ pub async fn getpasta(
     req: HttpRequest,
 ) -> HttpResponse {
     let mut skip_increment = false;
-    let mut owner = false;
 
     // the user attached an owner_token. likely they're the same user that created the pasta
     // but let's verify it just in case
@@ -169,19 +160,14 @@ pub async fn getpasta(
             // yay, it really is the same user and their cookie isn't expired
             // so let's skip incrementing the read count
             skip_increment = true;
-            owner = true;
         }
     }
 
-    // `?password=…` lets a script read a server-side paste without the auth form
-    let password = auth::password_from_query(req.query_string()).unwrap_or_default();
-
-    pastaresponse(data, id, password, skip_increment, owner)
+    pastaresponse(data, id, String::from(""), skip_increment)
 }
 
-// when creating a pasta, the owner is issued a token with a 10-minute expiration
-// this token is used to avoid incrementing the read count of the pasta when the owner views it,
-// and to let the creator open a server-side encrypted paste without retyping its password
+// when creating a pasta, the owner is issued a token with a 15-second expiration
+// this token is used to avoid incrementing the read count of the pasta when the owner views it
 fn verify_owner_token(token: &str, id: &str) -> bool {
     // decode the token
     if let Ok(numbers) = crate::util::hashids::HARSH.decode(token) {
@@ -200,13 +186,6 @@ fn verify_owner_token(token: &str, id: &str) -> bool {
             if token_id == target_id && expiry > timenow {
                 // yay, it's valid
                 return true;
-            } else {
-                log::debug!(
-                    "owner token mismatch: token_id {} vs {} (expired: {})",
-                    token_id,
-                    target_id,
-                    expiry <= timenow
-                );
             }
         }
     }
@@ -214,19 +193,8 @@ fn verify_owner_token(token: &str, id: &str) -> bool {
 }
 
 #[get("/p/{id}")]
-pub async fn getshortpasta(
-    data: web::Data<AppState>,
-    id: web::Path<String>,
-    req: HttpRequest,
-) -> HttpResponse {
-    // same as /upload/{id}: the short form is the one the copy button hands out, so the
-    // creator's own link has to open for them too
-    let owner = match req.cookie("owner_token") {
-        Some(cookie) => verify_owner_token(cookie.value(), &id),
-        None => false,
-    };
-    let password = auth::password_from_query(req.query_string()).unwrap_or_default();
-    pastaresponse(data, id, password, owner, owner)
+pub async fn getshortpasta(data: web::Data<AppState>, id: web::Path<String>) -> HttpResponse {
+    pastaresponse(data, id, String::from(""), false)
 }
 
 fn urlresponse(data: web::Data<AppState>, id: web::Path<String>) -> HttpResponse {
@@ -311,7 +279,6 @@ pub async fn shortredirecturl(data: web::Data<AppState>, id: web::Path<String>) 
 pub async fn getrawpasta(
     data: web::Data<AppState>,
     id: web::Path<String>,
-    req: HttpRequest,
 ) -> Result<HttpResponse, Error> {
     // get access to the pasta collection
     let mut pastas = data.pastas.lock().unwrap();
@@ -337,44 +304,13 @@ pub async fn getrawpasta(
     }
 
     if found {
-        if pastas[index].encrypt_server && !pastas[index].encrypt_client {
-            // `curl .../raw/<id>?password=…` gets the plaintext body; without a password the
-            // form is the only way in, so redirect there as before.
-            let password = auth::password_from_query(req.query_string()).unwrap_or_default();
-            if password.is_empty() {
-                return Ok(HttpResponse::Found()
-                    .append_header((
-                        "Location",
-                        format!(
-                            "{}/auth_raw/{}",
-                            ARGS.public_path_as_str(),
-                            pastas[index].id_as_animals()
-                        ),
-                    ))
-                    .finish());
-            }
-            let id_str = pastas[index].id_as_animals();
-            let wrapped = pastas[index].encrypted_key.clone();
-            match crypto::open_body(&pastas[index].content, wrapped.as_deref(), &password, &id_str)
-            {
-                Ok(plain) => {
-                    return Ok(HttpResponse::Ok()
-                        .content_type("text/plain; charset=utf-8")
-                        .body(plain))
-                }
-                Err(_) => {
-                    return Ok(HttpResponse::Found()
-                        .append_header((
-                            "Location",
-                            format!(
-                                "{}/auth_raw/{}/incorrect",
-                                ARGS.public_path_as_str(),
-                                id_str
-                            ),
-                        ))
-                        .finish())
-                }
-            }
+        if pastas[index].encrypt_server {
+            return Ok(HttpResponse::Found()
+                .append_header((
+                    "Location",
+                    format!("{}/auth_raw/{}", ARGS.public_path_as_str(), pastas[index].id_as_animals()),
+                ))
+                .finish());
         }
 
         // increment read count
