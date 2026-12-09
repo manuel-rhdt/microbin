@@ -208,6 +208,22 @@ pasta.file_embeddable() && !pasta.encrypt_client && !pasta.attachments.is_some()
   const contentElement = document.getElementById("code");
   const url = (`{{ args.short_path_as_str()}}` === "") ? `{{ args.public_path_as_str() }}/upload/{{pasta.id_as_animals()}}` : `{{ args.short_path_as_str()}}/p/{{pasta.id_as_animals()}}`
   const redirect_url = (`{{ args.short_path_as_str()}}` === "") ? `{{ args.public_path_as_str() }}/url/{{pasta.id_as_animals()}}` : `{{ args.short_path_as_str()}}/u/{{pasta.id_as_animals()}}`
+  // {% if pasta.encrypt_client %}
+  // A secret paste's link is the URL *plus* the key. The POST that follows the password drops
+  // the fragment, so it is recovered from sessionStorage; copying the bare URL would hand out a
+  // link nobody can open.
+  const storedKey = () => {
+    try {
+      return sessionStorage.getItem("microbin_key_{{ pasta.id_as_animals() }}");
+    } catch (e) {
+      return null;
+    }
+  };
+  const linkKeyQuery = () => {
+    if (location.hash.indexOf("k=") !== -1) return location.hash.replace(/^#/, "");
+    return storedKey();
+  };
+  // {%- endif %}
 
   const te = new TextEncoder();
 
@@ -291,7 +307,18 @@ pasta.file_embeddable() && !pasta.encrypt_client && !pasta.attachments.is_some()
 
   if (copyURLBtn) {
     copyURLBtn.addEventListener("click", () => {
+      // {% if pasta.encrypt_client %}
+      // never copy a secret paste without its key: the recipient could not open it
+      const k = linkKeyQuery();
+      if (k) {
+        copyToClipboard(url + "#" + k, copyURLBtn, "Copy URL");
+      } else {
+        copyURLBtn.innerHTML = "No key in this link";
+        setTimeout(() => (copyURLBtn.innerHTML = "Copy URL"), 1500);
+      }
+      // {% else %}
       copyToClipboard(url, copyURLBtn, "Copy URL");
+      // {%- endif %}
     })
   }
   if (copyRedirectBtn) {
