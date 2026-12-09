@@ -60,6 +60,7 @@ justify-content: center; align-items: center;">
         Decrypt text
       </b>
     </button>
+    <p id="decrypt-status" style="margin: 0.5rem 0 0 0; font-size: small;"></p>
     {%- endif %}
   </div>
 </span>
@@ -70,7 +71,11 @@ justify-content: center; align-items: center;">
 {% if pasta.content != "" %}
 <div class="code-container">
   <div style="clear: both;">
-    {% if pasta.extension == "auto" || pasta.encrypt_client %}
+    {% if pasta.encrypt_client %}
+    {# The body is ciphertext until the browser decrypts it: rendering it is a UI bug, and the
+       key prompt already tells the user what to do. #}
+    <pre><code id="code"></code></pre>
+    {% else if pasta.extension == "auto" %}
     <pre><code id="code">{{pasta.content_escaped()}}</code></pre>
     {% else if args.highlightsyntax %}
     <pre><code id="code">{{pasta.content_syntax_highlighted()}}</code></pre>
@@ -204,7 +209,7 @@ pasta.file_embeddable() && !pasta.encrypt_client && !pasta.attachments.is_some()
   const copyURLBtn = document.getElementById("copy-url-button")
   const copyTextBtn = document.getElementById("copy-text-button")
   const copyRedirectBtn = document.getElementById("copy-redirect-button")
-  var content = `{{ pasta.content_escaped() }}`
+  var content = `{{ pasta.content_escaped() }}`;
   const contentElement = document.getElementById("code");
   const url = (`{{ args.short_path_as_str()}}` === "") ? `{{ args.public_path_as_str() }}/upload/{{pasta.id_as_animals()}}` : `{{ args.short_path_as_str()}}/p/{{pasta.id_as_animals()}}`
   const redirect_url = (`{{ args.short_path_as_str()}}` === "") ? `{{ args.public_path_as_str() }}/url/{{pasta.id_as_animals()}}` : `{{ args.short_path_as_str()}}/u/{{pasta.id_as_animals()}}`
@@ -340,6 +345,11 @@ pasta.file_embeddable() && !pasta.encrypt_client && !pasta.attachments.is_some()
   (async function () {
     const decryptButton = document.getElementById("decrypt-button");
     const keyField = document.getElementById("password-field");
+    const status = document.getElementById("decrypt-status");
+
+    function say(text) {
+      if (status) status.textContent = text;
+    }
 
     async function open(key) {
       try {
@@ -354,7 +364,13 @@ pasta.file_embeddable() && !pasta.encrypt_client && !pasta.attachments.is_some()
         if (box) box.style.display = "none";
         return true;
       } catch (e) {
-        keyField && (keyField.placeholder = "Wrong key");
+        // never fall back to showing the sealed body — say what happened instead
+        say("This key does not decrypt the paste. Check that you copied the whole link, including everything after the #.");
+        if (keyField) {
+          keyField.value = "";
+          keyField.placeholder = "Wrong key";
+          keyField.focus();
+        }
         return false;
       }
     }
@@ -371,10 +387,10 @@ pasta.file_embeddable() && !pasta.encrypt_client && !pasta.attachments.is_some()
     }
 
     const fragmentKey = MicrobinLink.keyFromFragment(location.hash) || keyFromSession();
-    if (fragmentKey && content) {
-      await open(fragmentKey);
+    if (fragmentKey) {
+      const opened = await open(fragmentKey);
       if (keyField) {
-        keyField.value = MicrobinLink.b64urlEncode(fragmentKey);
+        keyField.value = opened ? MicrobinLink.b64urlEncode(fragmentKey) : "";
       }
     } else if (keyField) {
       keyField.placeholder = "Paste the key from the link";
