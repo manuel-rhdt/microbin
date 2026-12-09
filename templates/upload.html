@@ -29,8 +29,6 @@
 <div style="float: right; display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap;">
   {% if !pasta.encrypt_client %}
   <a href="{{ args.public_path_as_str()  }}/upload/{{pasta.id_as_animals()}}"><i>{{pasta.id_as_animals()}}</i></a>
-  {%- else %}
-  <i>{{pasta.id_as_animals()}}</i>
   {%- endif %}
   {% if args.public_path_as_str() != "" %}
   <button id="copy-url-button" class="small-button">Copy URL</button>
